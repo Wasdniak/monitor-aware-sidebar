@@ -4,6 +4,7 @@
     {"label":"Always","value":"always"},
     {"label":"Only in compact mode","value":"compact"}
   ]},
+  {"type":"checkbox","label":"Remember compact mode for each window across restarts","property":"sine.monitor-aware-sidebar.remember-compact","defaultValue":true},
   {"type":"dropdown","label":"How to tell left from right","property":"sine.monitor-aware-sidebar.mode","defaultValue":"auto","placeholder":false,"options":[
     {"label":"Automatic (compare monitor positions)","value":"auto"},
     {"label":"Manual boundary","value":"boundary"}

@@ -12,7 +12,10 @@
   const PREF_MODE = PREFIX + "mode";         // "auto" | "boundary"
   const PREF_BOUNDARY = PREFIX + "boundary"; // number: monitor left edge >= this -> right side
   const PREF_APPLY = PREFIX + "apply";       // "always" | "compact" (only while in compact mode)
+  const PREF_REMEMBER = PREFIX + "remember-compact"; // bool, default true
   const SETTINGS = [PREF_ENABLED, PREF_MODE, PREF_BOUNDARY, PREF_APPLY];
+  const COMPACT_KEY = "monitor-aware-sidebar.compact"; // per-window SessionStore value
+  const GLOBAL_COMPACT_PREF = "zen.view.compact.enable-at-startup";
   const GLOBAL_PREF = "zen.tabs.vertical.right-side";
   const MENU_ITEM_ID = "zen-toolbar-context-tabs-right";
   const POLL_MS = 400; // chrome windows get no "moved" event; reading screen.left is cheap
@@ -199,9 +202,12 @@
 
     window.addEventListener("unload", teardown, { once: true });
 
+    const stopCompactMemory = rememberCompactPerWindow(compact);
+
     // Sine disable: put Zen's own getters back and re-lay out from the global pref.
     window.addUnloadListener?.(() => {
       teardown();
+      stopCompactMemory();
       delete mgr._prefsRightSide;
       if (savedMgrDesc) Object.defineProperty(mgr, "_prefsRightSide", savedMgrDesc);
       else Object.defineProperty(mgr, "_prefsRightSide", { configurable: true, enumerable: true, get: globalRight });
@@ -217,5 +223,99 @@
 
     syncMenuItem();
     check(true);
+  }
+
+  // ---- Per-window compact mode across restarts -----------------------------------------------
+  //
+  // Zen remembers compact mode in one global pref (zen.view.compact.enable-at-startup), written by
+  // whichever window toggled last. Each window reads it into gZenCompactModeManager._wasInCompactMode
+  // early on, and applies it once the session is restored. So one compact window makes every window
+  // come back compact. This keeps each window's own state in SessionStore's per-window data, which
+  // survives restarts with the window, and hands that to Zen's startup step instead.
+  //
+  // Zen's window sync starts a brand-new window from a copy of another window's session data,
+  // this value included. So each value carries the id of the window that wrote it ("true|<id>"),
+  // and a window only restores a value whose id no other open window owns. After a restart no
+  // window owns an id yet, so each takes its own back; a copied value in a new window names a
+  // window that's still open, so the new window leaves compact mode to Zen.
+  function rememberCompactPerWindow(compact) {
+    if (!compact || typeof SessionStore === "undefined" || document.documentElement.hasAttribute("popup-window")) {
+      return () => {};
+    }
+    const remember = () => Services.prefs.getBoolPref(PREF_REMEMBER, true);
+    let stopped = false;
+    const timers = new Set();
+    const later = (fn, ms) => {
+      const id = setTimeout(() => { timers.delete(id); if (!stopped) fn(); }, ms);
+      timers.add(id);
+    };
+
+    const ID_PROP = "__monitorAwareSidebarId";
+    const save = value => {
+      if (stopped || !remember()) return;
+      window[ID_PROP] ||= Math.random().toString(36).slice(2, 10);
+      try { SessionStore.setCustomWindowValue(window, COMPACT_KEY, `${value ? "true" : "false"}|${window[ID_PROP]}`); } catch {}
+    };
+    const onToggled = e => save(!!e.detail);
+
+    // A compact-mode toggle is ignored while the previous one is still animating, so wait it out.
+    const whenIdle = fn => {
+      let tries = 0;
+      const tick = () => {
+        if (document.documentElement.hasAttribute("zen-compact-animating") && ++tries < 100) later(tick, 50);
+        else fn();
+      };
+      later(tick, 0);
+    };
+
+    const readSaved = () => {
+      let saved = "";
+      try { saved = SessionStore.getCustomWindowValue(window, COMPACT_KEY); } catch {}
+      const [state, id] = String(saved || "").split("|");
+      if ((state !== "true" && state !== "false") || !id) return null;
+      for (const w of Services.wm.getEnumerator("navigator:browser")) {
+        if (w !== window && w[ID_PROP] === id) return null; // copied from an open window
+      }
+      window[ID_PROP] = id; // this window's value: keep its id
+      return state === "true";
+    };
+
+    SessionStore.promiseAllWindowsRestored.then(() => {
+      if (stopped) return;
+      const want = remember() ? readSaved() : null;
+      const globalBefore = Services.prefs.getBoolPref(GLOBAL_COMPACT_PREF, false);
+      // Zen's own startup step also waits on this promise and runs right after us. While it hasn't
+      // run, _wasInCompactMode still holds the global value it's about to apply: swap in this
+      // window's value and let Zen apply it (no animation, no flicker). Zen deletes the field once
+      // it has applied it, so if it's gone, Zen already ran and we correct it below instead.
+      const zenPending = Object.prototype.hasOwnProperty.call(compact, "_wasInCompactMode");
+      if (want !== null && zenPending) compact._wasInCompactMode = want;
+      if (want !== null) console.log(TAG, `restoring this window's compact mode: ${want ? "on" : "off"}`);
+
+      // Once Zen's startup step and any animation have finished:
+      later(() => whenIdle(() => {
+        if (want !== null && compact.preference !== want) {
+          // Zen already applied the global value. The flag makes this toggle behave like Zen's
+          // startup step: no slide animation.
+          compact._wasInCompactMode = want;
+          compact.preference = want;
+        }
+        whenIdle(() => {
+          // Turning compact off writes the global pref, which is what brand-new windows start with.
+          // Restoring this window shouldn't change that.
+          if (want !== null) Services.prefs.setBoolPref(GLOBAL_COMPACT_PREF, globalBefore);
+          // New windows and first runs get a value too, so the next restart has one.
+          save(compact.preference);
+          window.addEventListener("ZenCompactMode:Toggled", onToggled);
+        });
+      }), 100);
+    });
+
+    return () => {
+      stopped = true;
+      for (const id of timers) clearTimeout(id);
+      timers.clear();
+      window.removeEventListener("ZenCompactMode:Toggled", onToggled);
+    };
   }
 })();

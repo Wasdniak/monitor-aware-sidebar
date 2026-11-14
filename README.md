@@ -21,6 +21,7 @@ Sine checks this repo for updates on its own (unless you've turned off auto-upda
 - **When to follow the monitor**
   - *Always* (default): every window's sidebar follows its monitor.
   - *Only in compact mode*: a window follows its monitor only while it's in compact mode. Outside compact mode the sidebar uses Zen's own "Tabs on the right" setting, so that menu item stays visible in this mode.
+- **Remember compact mode for each window across restarts** (on by default): when Zen restarts, each window comes back in compact mode only if it was in compact mode before. Without this, Zen remembers a single value for all windows, so one compact window made every window come back compact. New windows you open still start the way Zen decides. Turn it off to get Zen's usual behavior back.
 - **How to tell left from right**
   - *Automatic* (default): compares monitor positions. Monitors left of the middle of your desktop get the sidebar on the left, monitors right of it get it on the right. With one monitor, or for the middle monitor of three, Zen's own setting applies.
   - *Manual boundary*: a monitor whose left edge is at or past the number you enter gets the sidebar on the right. The Browser Console (Ctrl+Shift+J) logs `[MonitorSide] monitor left edge = …` whenever a window switches side, which tells you the values to use.
@@ -41,6 +42,7 @@ Sine downloads the whole `main` branch, so anything pushed there goes live on th
 
 ## Changelog
 
+- **1.2.0**: Each window remembers its own compact mode across restarts (new setting, on by default).
 - **1.1.1**: First release from GitHub; no behavior changes.
 
 ## License
