@@ -7,7 +7,9 @@
 //   gZenCompactModeManager._sidebarIsOnRight  (compact-mode hover edge and slide animation)
 // and asks the vertical tabs manager to re-run its layout when the window changes monitor.
 (() => {
-  const PREFIX = "sine.monitor-aware-sidebar.";
+  const ID = "monitor-aware-sidebar";
+  const SCRIPT_URI = `chrome://sine/content/${ID}/${ID}.uc.js`;
+  const PREFIX = `sine.${ID}.`;
   const PREF_ENABLED = PREFIX + "enabled";   // bool, default true
   const PREF_MODE = PREFIX + "mode";         // "auto" | "boundary"
   const PREF_BOUNDARY = PREFIX + "boundary"; // number: monitor left edge >= this -> right side
@@ -21,20 +23,44 @@
   const POLL_MS = 400; // chrome windows get no "moved" event; reading screen.left is cheap
   const TAG = "[MonitorSide]";
 
+  let disposed = false;
+  let startupObs = null;
+  let cleanupWindow = null;
+  let cleanupSine = null;
+
+  function removeStartupObs() {
+    if (!startupObs) return;
+    try { Services.obs.removeObserver(startupObs, "browser-delayed-startup-finished"); } catch {}
+    startupObs = null;
+  }
+
+  window.addEventListener("unload", () => {
+    disposed = true;
+    removeStartupObs();
+    cleanupWindow?.();
+  }, { once: true });
+
+  window.addUnloadListener?.(() => {
+    disposed = true;
+    removeStartupObs();
+    cleanupSine?.();
+  }, SCRIPT_URI);
+
   // gZenVerticalTabsManager.init() defines _prefsRightSide itself, so the override has to go in
   // after it has run, or Zen would overwrite it.
   if (window.gBrowserInit?.delayedStartupFinished) {
     start();
   } else {
-    const obs = subject => {
+    startupObs = subject => {
       if (subject !== window) return;
-      Services.obs.removeObserver(obs, "browser-delayed-startup-finished");
+      removeStartupObs();
       start();
     };
-    Services.obs.addObserver(obs, "browser-delayed-startup-finished");
+    Services.obs.addObserver(startupObs, "browser-delayed-startup-finished");
   }
 
   function start() {
+    if (disposed) return;
     const mgr = window.gZenVerticalTabsManager;
     const compact = window.gZenCompactModeManager;
     if (!mgr || typeof mgr._updateEvent !== "function") {
@@ -65,18 +91,39 @@
       return { left: l.value, top: t.value, width: w.value, height: h.value };
     }
 
-    // nsIScreenManager has no list of screens, so find them by asking which screen owns points on a
-    // coarse grid. Points off every screen return the primary screen, which dedupes away. Only runs
-    // when this window lands on a monitor it hasn't seen before.
+    // nsIScreenManager has no list of screens, so start from primary + current screen and probe
+    // outside their edges, plus a light coarse fallback grid for any non-adjacent layout. Only
+    // runs when this window lands on a monitor it hasn't seen before.
     function findScreens() {
       const seen = new Map();
+      const queue = [];
       const add = s => {
+        if (!s) return;
         const r = rectOf(s);
-        seen.set(`${r.left},${r.top},${r.width},${r.height}`, r);
+        const key = `${r.left},${r.top},${r.width},${r.height}`;
+        if (!seen.has(key)) {
+          seen.set(key, r);
+          queue.push(r);
+        }
       };
       add(screenMgr.primaryScreen);
-      for (let x = -16384; x <= 16384; x += 256) {
-        for (let y = -8192; y <= 8192; y += 512) {
+      add(screenMgr.screenForRect(window.screen.left + 1, window.screen.top + 1, 1, 1));
+      while (queue.length) {
+        const r = queue.shift();
+        const pad = 16;
+        const xs = [r.left + 1, Math.round(r.left + r.width / 2), r.left + r.width - 1];
+        const ys = [r.top + 1, Math.round(r.top + r.height / 2), r.top + r.height - 1];
+        for (const y of ys) {
+          add(screenMgr.screenForRect(r.left - pad, y, 1, 1));
+          add(screenMgr.screenForRect(r.left + r.width + pad, y, 1, 1));
+        }
+        for (const x of xs) {
+          add(screenMgr.screenForRect(x, r.top - pad, 1, 1));
+          add(screenMgr.screenForRect(x, r.top + r.height + pad, 1, 1));
+        }
+      }
+      for (let x = -7680; x <= 7680; x += 1024) {
+        for (let y = -2160; y <= 2160; y += 1024) {
           add(screenMgr.screenForRect(x, y, 1, 1));
         }
       }
@@ -191,23 +238,25 @@
     window.addEventListener("activate", onMoveish);
     for (const p of SETTINGS) Services.prefs.addObserver(p, onSettingsChanged);
 
+    const stopCompactMemory = rememberCompactPerWindow(compact);
+
+    let tornDown = false;
     function teardown() {
+      if (tornDown) return;
+      tornDown = true;
       clearInterval(timer);
       clearTimeout(relayoutTimer);
       relayoutTimer = 0;
       window.removeEventListener("resize", onMoveish);
       window.removeEventListener("activate", onMoveish);
       for (const p of SETTINGS) Services.prefs.removeObserver(p, onSettingsChanged);
+      stopCompactMemory();
     }
-
-    window.addEventListener("unload", teardown, { once: true });
-
-    const stopCompactMemory = rememberCompactPerWindow(compact);
+    cleanupWindow = teardown;
 
     // Sine disable: put Zen's own getters back and re-lay out from the global pref.
-    window.addUnloadListener?.(() => {
+    cleanupSine = () => {
       teardown();
-      stopCompactMemory();
       delete mgr._prefsRightSide;
       if (savedMgrDesc) Object.defineProperty(mgr, "_prefsRightSide", savedMgrDesc);
       else Object.defineProperty(mgr, "_prefsRightSide", { configurable: true, enumerable: true, get: globalRight });
@@ -219,7 +268,7 @@
       const item = document.getElementById(MENU_ITEM_ID);
       if (item) item.hidden = false;
       mgr._updateEvent();
-    });
+    };
 
     syncMenuItem();
     check(true);
